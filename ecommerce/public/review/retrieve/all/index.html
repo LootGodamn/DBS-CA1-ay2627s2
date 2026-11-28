@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>My Reviews – HydroMax Shop</title>
+  <link rel="stylesheet" href="/review/retrieve/all/style.css"/>
+</head>
+<body>
+
+  <!-- Navbar -->
+  <nav class="navbar">
+    <div class="nav-brand">
+      <span class="nav-icon">💧</span>
+      <span>HydroMax Shop</span>
+    </div>
+    <div class="nav-links">
+      <span class="nav-welcome">Welcome, <strong id="navUsername">User</strong></span>
+      <a href="/product/retrieve" class="nav-link">Products</a>
+      <a href="/review/retrieve/all" class="nav-link">My Reviews</a>
+      <button class="btn-logout" onclick="logout()">Logout</button>
+    </div>
+  </nav>
+
+  <!-- Page Header -->
+  <div class="page-header">
+    <div class="page-header-inner">
+      <h1 id="pageTitle">Retrieve All My Reviews</h1>
+      <p>Every review you have written</p>
+    </div>
+  </div>
+
+  <!-- Main Content -->
+  <main class="main-content">
+
+    <!-- Message -->
+    <div id="message" class="message hidden"></div>
+
+    <!-- Review List (filled in by script.js) -->
+    <div id="reviewList" class="review-list">
+      <div class="no-results">
+        <div class="no-results-icon">📝</div>
+        <h3>Loading your reviews...</h3>
+      </div>
+    </div>
+
+  </main>
+
+  <footer class="footer">
+    <p>© 2025 HydroMax Shop · ST0525 Database Systems CA1</p>
+  </footer>
+
+  <script src="/review/retrieve/all/script.js"></script>
+</body>
+</html>

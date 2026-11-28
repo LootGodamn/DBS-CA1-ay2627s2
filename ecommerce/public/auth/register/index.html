@@ -8,28 +8,49 @@
 </head>
 <body>
   <div class="container">
-    <h1>HydroMax Shop</h1>
+    <div class="brand">
+      <div class="brand-icon">💧</div>
+      <h1>HydroMax Shop</h1>
+      <p class="brand-tagline">Premium Stainless Steel Bottles</p>
+    </div>
+
     <div class="card">
       <h2>Register</h2>
+      <p class="card-subtitle">Create your account</p>
+
       <div id="message" class="message hidden"></div>
+
       <form id="registerForm">
-        <label>Username</label>
-        <input type="text" id="username" placeholder="Choose a username" required/>
-        <label>Email</label>
-        <input type="email" id="email" placeholder="Enter your email" required/>
-        <label>Date of Birth</label>
-        <input type="date" id="dob" required/>
-        <label>Password</label>
-        <input type="password" id="password" placeholder="Create a password" required/>
-        <label>Gender</label>
-        <select id="gender" required>
-          <option value="">Select gender</option>
-          <option value="M">Male</option>
-          <option value="F">Female</option>
-        </select>
-        <button type="submit" id="registerBtn" lass="btn-primary">Register</button>
+        <div class="form-group">
+          <label for="username">Username</label>
+          <input type="text" id="username" placeholder="Choose a username" required/>
+        </div>
+        <div class="form-group">
+          <label for="email">Email</label>
+          <input type="email" id="email" placeholder="Enter your email" required/>
+        </div>
+        <div class="form-group">
+          <label for="dob">Date of Birth</label>
+          <input type="date" id="dob" required/>
+        </div>
+        <div class="form-group">
+          <label for="password">Password</label>
+          <input type="password" id="password" placeholder="Create a password" required/>
+        </div>
+        <div class="form-group">
+          <label for="gender">Gender</label>
+          <select id="gender" required>
+            <option value="">Select gender</option>
+            <option value="M">Male</option>
+            <option value="F">Female</option>
+          </select>
+        </div>
+        <button type="submit" id="registerBtn" class="btn-primary">Register</button>
       </form>
-      <p>Already have an account? <a href="/auth/login">Login here</a></p>
+
+      <p class="login-link">
+        Already have an account? <a href="/auth/login">Login here</a>
+      </p>
     </div>
   </div>
   <script src="/auth/register/script.js"></script>
