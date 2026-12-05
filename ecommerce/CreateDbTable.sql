@@ -86,7 +86,8 @@ CREATE TABLE public.review (
     CONSTRAINT uq_review_member_product UNIQUE (member_id, product_id),
     CONSTRAINT chk_review_rating CHECK (rating BETWEEN 1 AND 5),
     -- blocks empty or whitespace-only reviews (TRIM alone only removes spaces, not line breaks or tabs)
-    CONSTRAINT chk_review_text_not_blank CHECK (TRIM(E' \n\r\t' FROM review_text) <> '')
+    CONSTRAINT chk_review_text_not_blank CHECK (TRIM(E' \n\r\t' FROM review_text) <> ''),
+    CONSTRAINT chk_review_text_length CHECK (LENGTH(review_text) <= 500)
 );
 
 -- a comment on a review, or a reply to another comment on the same review
@@ -109,7 +110,8 @@ CREATE TABLE public.comment (
     CONSTRAINT fk_comment_parent FOREIGN KEY (parent_comment_id, review_id)
         REFERENCES public.comment(id, review_id) ON DELETE CASCADE,
     CONSTRAINT chk_comment_not_own_parent CHECK (parent_comment_id <> id),
-    CONSTRAINT chk_comment_text_not_blank CHECK (TRIM(E' \n\r\t' FROM comment_text) <> '')
+    CONSTRAINT chk_comment_text_not_blank CHECK (TRIM(E' \n\r\t' FROM comment_text) <> ''),
+    CONSTRAINT chk_comment_text_length CHECK (LENGTH(comment_text) <= 500)
 );
 
 -- speed up the lookups the app makes most: a product's reviews, a review's comments, a comment's replies

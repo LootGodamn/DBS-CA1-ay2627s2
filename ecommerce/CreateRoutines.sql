@@ -33,6 +33,10 @@ BEGIN
         RAISE EXCEPTION 'Review text cannot be blank';
     END IF;
 
+    IF LENGTH(p_review_text) > 500 THEN
+        RAISE EXCEPTION 'Review text cannot be longer than 500 characters';
+    END IF;
+
     -- 3. the member must have a COMPLETED order containing this product
     IF NOT EXISTS (
         SELECT 1
