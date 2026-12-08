@@ -64,3 +64,53 @@ BEGIN
     VALUES (p_member_id, p_product_id, p_rating, p_review_text);
 END;
 $$;
+
+-- update_review: a member changes the rating and text of their own review
+-- example: CALL update_review(2, 1, 4, 'Still good after a month');
+CREATE OR REPLACE PROCEDURE public.update_review(
+    p_member_id INTEGER,
+    p_review_id INTEGER,
+    p_rating INTEGER,
+    p_review_text TEXT
+)
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    v_owner_id INTEGER;
+BEGIN
+    -- 1. the review must exist
+    SELECT member_id INTO v_owner_id
+    FROM public.review
+    WHERE id = p_review_id;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Review does not exist';
+    END IF;
+
+    -- 2. the member must own it
+    -- IS DISTINCT FROM is used because <> gives NULL when p_member_id is NULL, which would skip this check
+    IF v_owner_id IS DISTINCT FROM p_member_id THEN
+        RAISE EXCEPTION 'You can only update your own reviews';
+    END IF;
+
+    -- 3. the new rating and text must be valid, same rules as create_review
+    IF p_rating IS NULL OR p_rating NOT BETWEEN 1 AND 5 THEN
+        RAISE EXCEPTION 'Rating must be between 1 and 5';
+    END IF;
+
+    IF p_review_text IS NULL OR TRIM(E' \n\r\t' FROM p_review_text) = '' THEN
+        RAISE EXCEPTION 'Review text cannot be blank';
+    END IF;
+
+    IF LENGTH(p_review_text) > 500 THEN
+        RAISE EXCEPTION 'Review text cannot be longer than 500 characters';
+    END IF;
+
+    -- 4. everything passed, created_at stays the same
+    UPDATE public.review
+    SET rating = p_rating,
+        review_text = p_review_text,
+        updated_at = NOW()
+    WHERE id = p_review_id;
+END;
+$$;
