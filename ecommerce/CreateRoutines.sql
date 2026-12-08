@@ -114,3 +114,34 @@ BEGIN
     WHERE id = p_review_id;
 END;
 $$;
+
+-- delete_review: a member deletes their own review and all comments on it
+-- example: CALL delete_review(2, 1);
+CREATE OR REPLACE PROCEDURE public.delete_review(
+    p_member_id INTEGER,
+    p_review_id INTEGER
+)
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    v_owner_id INTEGER;
+BEGIN
+    -- 1. the review must exist
+    SELECT member_id INTO v_owner_id
+    FROM public.review
+    WHERE id = p_review_id;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Review does not exist';
+    END IF;
+
+    -- 2. the member must own it
+    IF v_owner_id IS DISTINCT FROM p_member_id THEN
+        RAISE EXCEPTION 'You can only delete your own reviews';
+    END IF;
+
+    -- 3. its comments and their replies are deleted too, by ON DELETE CASCADE on fk_comment_review
+    DELETE FROM public.review
+    WHERE id = p_review_id;
+END;
+$$;
