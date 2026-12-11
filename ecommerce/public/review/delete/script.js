@@ -9,12 +9,8 @@ document.addEventListener("DOMContentLoaded", () => {
     document.getElementById("navUsername").textContent = username;
 
     // the review id comes from the URL, e.g. /review/delete?id=6, set by the delete button on My Reviews
-    const reviewId = new URLSearchParams(window.location.search).get("id");
-    if (!reviewId) {
-        showMessage("Please choose a review from My Reviews first.", "error");
-        return;
-    }
-    document.getElementById("reviewId").value = reviewId;
+    // a missing or wrong id is not checked here, the delete_review stored procedure raises the error
+    document.getElementById("reviewId").value = new URLSearchParams(window.location.search).get("id") || "";
 });
 
 function logout() {
