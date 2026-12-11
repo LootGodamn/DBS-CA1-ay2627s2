@@ -145,3 +145,40 @@ BEGIN
     WHERE id = p_review_id;
 END;
 $$;
+
+-- get_reviews: all reviews written by a member, latest updated first
+-- example: SELECT * FROM get_reviews(2);
+CREATE OR REPLACE FUNCTION public.get_reviews(
+    p_member_id INTEGER
+)
+RETURNS TABLE (
+    review_id INTEGER,
+    product_id INTEGER,
+    product_name CHARACTER VARYING,
+    rating INTEGER,
+    review_text TEXT,
+    created_at TEXT,
+    updated_at TEXT
+)
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM public.member m WHERE m.id = p_member_id) THEN
+        RAISE EXCEPTION 'Member does not exist';
+    END IF;
+
+    -- a member with no reviews gets 0 rows, which is not an error
+    RETURN QUERY
+    SELECT r.id,
+           r.product_id,
+           p.name,
+           r.rating,
+           r.review_text,
+           TO_CHAR(r.created_at, 'DD Mon YYYY, HH12:MI AM'),
+           TO_CHAR(r.updated_at, 'DD Mon YYYY, HH12:MI AM')
+    FROM public.review r
+    JOIN public.product p ON p.id = r.product_id
+    WHERE r.member_id = p_member_id
+    ORDER BY r.updated_at DESC, r.id DESC;
+END;
+$$;
