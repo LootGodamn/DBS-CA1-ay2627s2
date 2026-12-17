@@ -245,6 +245,9 @@ textarea.form-input {
   color: #555;
 }
 
+/* keeps the line breaks a member typed, and wraps very long words */
+.review-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+
 .stars { color: #f5b301; letter-spacing: 2px; }
 
 .review-card .form-actions {
