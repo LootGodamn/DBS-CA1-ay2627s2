@@ -182,3 +182,101 @@ BEGIN
     ORDER BY r.updated_at DESC, r.id DESC;
 END;
 $$;
+
+-- is_comment_locked: TRUE if this comment, or any comment above it in the thread, is deleted
+-- used by create_comment and get_comments, because nobody can reply under a deleted comment
+CREATE OR REPLACE FUNCTION public.is_comment_locked(
+    p_comment_id INTEGER
+)
+RETURNS BOOLEAN
+LANGUAGE sql
+AS $$
+    -- start at the comment, then keep moving up to its parent until the top
+    WITH RECURSIVE ancestors AS (
+        SELECT c.parent_comment_id, c.deleted_at
+        FROM public.comment c
+        WHERE c.id = p_comment_id
+
+        UNION ALL
+
+        SELECT c.parent_comment_id, c.deleted_at
+        FROM public.comment c
+        JOIN ancestors a ON c.id = a.parent_comment_id
+    )
+    SELECT EXISTS (SELECT 1 FROM ancestors WHERE deleted_at IS NOT NULL);
+$$;
+
+-- create_comment: a member comments on a review, or replies to a comment on it
+-- example (top-level): CALL create_comment(3, 1, 'Does it leak?');
+-- example (reply):     CALL create_comment(2, 1, 'Not so far', 5);
+CREATE OR REPLACE PROCEDURE public.create_comment(
+    p_member_id INTEGER,
+    p_review_id INTEGER,
+    p_comment_text TEXT,
+    p_parent_comment_id INTEGER DEFAULT NULL
+)
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    v_review_author_id INTEGER;
+    v_parent_review_id INTEGER;
+    v_parent_member_id INTEGER;
+BEGIN
+    -- 1. the member and review must exist
+    IF NOT EXISTS (SELECT 1 FROM public.member WHERE id = p_member_id) THEN
+        RAISE EXCEPTION 'Member does not exist';
+    END IF;
+
+    SELECT member_id INTO v_review_author_id
+    FROM public.review
+    WHERE id = p_review_id;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Review does not exist';
+    END IF;
+
+    -- 2. the text must be valid
+    IF p_comment_text IS NULL OR TRIM(E' \n\r\t' FROM p_comment_text) = '' THEN
+        RAISE EXCEPTION 'Comment text cannot be blank';
+    END IF;
+
+    IF LENGTH(p_comment_text) > 500 THEN
+        RAISE EXCEPTION 'Comment text cannot be longer than 500 characters';
+    END IF;
+
+    IF p_parent_comment_id IS NULL THEN
+        -- 3a. top-level comment: anyone except the review's author
+        IF p_member_id = v_review_author_id THEN
+            RAISE EXCEPTION 'You cannot start a comment on your own review, but you can reply to other members';
+        END IF;
+    ELSE
+        -- 3b. reply: the parent must exist on the same review
+        -- FOR SHARE stops the parent from being deleted until this reply is saved
+        SELECT review_id, member_id INTO v_parent_review_id, v_parent_member_id
+        FROM public.comment
+        WHERE id = p_parent_comment_id
+        FOR SHARE;
+
+        IF NOT FOUND THEN
+            RAISE EXCEPTION 'The comment you are replying to does not exist';
+        END IF;
+
+        IF v_parent_review_id <> p_review_id THEN
+            RAISE EXCEPTION 'The comment you are replying to is on a different review';
+        END IF;
+
+        IF public.is_comment_locked(p_parent_comment_id) THEN
+            RAISE EXCEPTION 'You cannot reply to a deleted comment or to anything under it';
+        END IF;
+
+        -- the review's author may only reply to other members, not to themselves
+        IF p_member_id = v_review_author_id AND p_member_id = v_parent_member_id THEN
+            RAISE EXCEPTION 'On your own review, you can only reply to comments made by other members';
+        END IF;
+    END IF;
+
+    -- 4. everything passed
+    INSERT INTO public.comment (review_id, member_id, parent_comment_id, comment_text)
+    VALUES (p_review_id, p_member_id, p_parent_comment_id, p_comment_text);
+END;
+$$;
