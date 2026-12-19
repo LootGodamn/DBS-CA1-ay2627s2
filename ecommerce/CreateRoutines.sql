@@ -280,3 +280,58 @@ BEGIN
     VALUES (p_review_id, p_member_id, p_parent_comment_id, p_comment_text);
 END;
 $$;
+
+-- delete_comment: a member deletes their own comment
+-- a comment with replies stays as "[deleted]", so other members' replies are not lost
+-- example: CALL delete_comment(3, 5);
+CREATE OR REPLACE PROCEDURE public.delete_comment(
+    p_member_id INTEGER,
+    p_comment_id INTEGER
+)
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    v_owner_id INTEGER;
+    v_parent_id INTEGER;
+BEGIN
+    -- 1. the comment must exist and not be deleted already
+    -- FOR UPDATE stops new replies from being added until this delete is finished
+    SELECT member_id, parent_comment_id INTO v_owner_id, v_parent_id
+    FROM public.comment
+    WHERE id = p_comment_id
+      AND deleted_at IS NULL
+    FOR UPDATE;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Comment does not exist';
+    END IF;
+
+    -- 2. the member must own it
+    IF v_owner_id IS DISTINCT FROM p_member_id THEN
+        RAISE EXCEPTION 'You can only delete your own comments';
+    END IF;
+
+    -- 3a. it has replies: keep the row and mark it as deleted
+    IF EXISTS (SELECT 1 FROM public.comment WHERE parent_comment_id = p_comment_id) THEN
+        UPDATE public.comment
+        SET deleted_at = NOW()
+        WHERE id = p_comment_id;
+        RETURN;
+    END IF;
+
+    -- 3b. it has no replies: delete the row
+    DELETE FROM public.comment
+    WHERE id = p_comment_id;
+
+    -- 4. move up the thread, removing each "[deleted]" comment that has no replies left
+    WHILE v_parent_id IS NOT NULL LOOP
+        DELETE FROM public.comment c
+        WHERE c.id = v_parent_id
+          AND c.deleted_at IS NOT NULL
+          AND NOT EXISTS (SELECT 1 FROM public.comment r WHERE r.parent_comment_id = c.id)
+        RETURNING c.parent_comment_id INTO v_parent_id;
+
+        EXIT WHEN NOT FOUND;
+    END LOOP;
+END;
+$$;
