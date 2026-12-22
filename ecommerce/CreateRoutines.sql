@@ -335,3 +335,115 @@ BEGIN
     END LOOP;
 END;
 $$;
+
+-- get_comments: the comments on a review as flat rows, in thread order, each with its depth
+-- shows 5 levels (depth 0 to 4). has_more_replies is TRUE where the thread goes deeper,
+-- call the function again with that comment as p_start_comment_id to continue it
+-- p_member_id is the member viewing the page, used for can_reply and can_delete
+-- example (all):             SELECT * FROM get_comments(1);
+-- example (page 2):          SELECT * FROM get_comments(1, 3, NULL, 10, 10);
+-- example (continue thread): SELECT * FROM get_comments(1, 3, 5);
+CREATE OR REPLACE FUNCTION public.get_comments(
+    p_review_id INTEGER,
+    p_member_id INTEGER DEFAULT NULL,
+    p_start_comment_id INTEGER DEFAULT NULL,
+    p_limit INTEGER DEFAULT NULL,
+    p_offset INTEGER DEFAULT 0
+)
+RETURNS TABLE (
+    comment_id INTEGER,
+    parent_comment_id INTEGER,
+    depth INTEGER,
+    username CHARACTER VARYING,
+    comment_text TEXT,
+    created_at TEXT,
+    is_deleted BOOLEAN,
+    can_reply BOOLEAN,
+    can_delete BOOLEAN,
+    has_more_replies BOOLEAN,
+    total_threads BIGINT
+)
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    v_max_depth CONSTANT INTEGER := 4;
+    v_review_author_id INTEGER;
+BEGIN
+    SELECT r.member_id INTO v_review_author_id
+    FROM public.review r
+    WHERE r.id = p_review_id;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Review does not exist';
+    END IF;
+
+    IF p_start_comment_id IS NOT NULL AND NOT EXISTS (
+        SELECT 1 FROM public.comment c
+        WHERE c.id = p_start_comment_id AND c.review_id = p_review_id
+    ) THEN
+        RAISE EXCEPTION 'Comment does not exist on this review';
+    END IF;
+
+    IF p_limit < 1 OR p_offset < 0 THEN
+        RAISE EXCEPTION 'Page size must be at least 1 and the offset cannot be negative';
+    END IF;
+
+    RETURN QUERY
+    WITH RECURSIVE
+    -- the comments this page starts from: one page of top-level comments, or the thread to continue
+    -- only these are counted by LIMIT, so replies always stay with their parent
+    starting_comments AS (
+        SELECT c.id
+        FROM public.comment c
+        WHERE c.review_id = p_review_id
+          AND ((p_start_comment_id IS NULL AND c.parent_comment_id IS NULL)
+               OR c.id = p_start_comment_id)
+        ORDER BY c.id
+        LIMIT p_limit OFFSET p_offset
+    ),
+    thread AS (
+        -- first step: the starting comments
+        SELECT c.id, c.parent_comment_id AS parent_id, c.member_id, c.comment_text AS body,
+               c.created_at AS posted_at, c.deleted_at,
+               0 AS level,
+               ARRAY[c.id] AS path,
+               public.is_comment_locked(c.id) AS locked
+        FROM public.comment c
+        JOIN starting_comments s ON s.id = c.id
+
+        UNION ALL
+
+        -- repeated step: the replies to the comments found in the step before
+        SELECT c.id, c.parent_comment_id, c.member_id, c.comment_text,
+               c.created_at, c.deleted_at,
+               t.level + 1,
+               t.path || c.id,
+               t.locked OR c.deleted_at IS NOT NULL
+        FROM public.comment c
+        JOIN thread t ON c.parent_comment_id = t.id
+        WHERE t.level < v_max_depth
+    )
+    SELECT t.id,
+           t.parent_id,
+           t.level,
+           CASE WHEN t.deleted_at IS NULL THEN m.username ELSE '[deleted]' END,
+           CASE WHEN t.deleted_at IS NULL THEN t.body ELSE '[deleted]' END,
+           TO_CHAR(t.posted_at, 'DD Mon YYYY, HH12:MI AM'),
+           t.deleted_at IS NOT NULL,
+           -- same rules as create_comment and delete_comment, so the page knows which buttons to show
+           p_member_id IS NOT NULL
+               AND NOT t.locked
+               AND NOT (p_member_id = v_review_author_id AND p_member_id = t.member_id),
+           p_member_id IS NOT NULL
+               AND t.deleted_at IS NULL
+               AND p_member_id = t.member_id,
+           t.level = v_max_depth
+               AND EXISTS (SELECT 1 FROM public.comment r WHERE r.parent_comment_id = t.id),
+           (SELECT COUNT(*) FROM public.comment x
+            WHERE x.review_id = p_review_id AND x.parent_comment_id IS NULL)
+    FROM thread t
+    JOIN public.member m ON m.id = t.member_id
+    -- path lists the ids from the starting comment down, e.g. {1,4,9}, so each reply sorts under its parent
+    ORDER BY t.path;
+END;
+$$;
