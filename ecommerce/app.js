@@ -5,6 +5,7 @@ const path = require("path");
 const authRoutes = require("./routes/auth");
 const productRoutes = require("./routes/products");
 const reviewRoutes = require("./routes/reviews");
+const commentRoutes = require("./routes/comments");
 
 const app = express();
 
@@ -16,6 +17,7 @@ app.use(express.static(path.join(__dirname, "public")));
 app.use("/api/auth", authRoutes);
 app.use("/api/product", productRoutes);
 app.use("/api/review", reviewRoutes);
+app.use("/api/comment", commentRoutes);
 
 
 // Serve HTML pages
@@ -30,6 +32,9 @@ app.get("/auth/register", (req, res) => {
 });
 app.get("/product/retrieve", (req, res) => {
   res.sendFile(path.join(__dirname, "public", "product", "retrieve", "index.html"));
+});
+app.get("/product/retrieve/single", (req, res) => {
+  res.sendFile(path.join(__dirname, "public", "product", "retrieve", "single", "index.html"));
 });
 app.get("/review/create", (req, res) => {
   res.sendFile(path.join(__dirname, "public", "review", "create", "index.html"));

@@ -1,8 +1,6 @@
 const reviewModel = require("../models/reviewModel");
 const { sendDbError } = require("../middleware/dbError");
-
-// an empty form field is sent to the database as NULL, so the procedure can raise its own message
-const emptyToNull = (value) => (value === undefined || value === "" ? null : value);
+const { emptyToNull } = require("../utils/emptyToNull");
 
 // the member id always comes from the login token (req.user), never from the request body
 
