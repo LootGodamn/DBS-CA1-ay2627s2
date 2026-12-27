@@ -447,3 +447,272 @@ BEGIN
     ORDER BY t.path;
 END;
 $$;
+
+-- get_sale_order_summary: the admin dashboard's data. Joins, filters, groups, sorts, totals and pages in one call
+-- p_group_by: order_line (default), product, product_type, age_group, gender, member, month
+-- p_sort_by:  order_date (default), total_amount, quantity, name, for any grouping
+--             customer_name, status for order lines only, order_count, average_order_value for groups only
+-- a filter left as NULL is not applied
+-- revenue, units sold and average order value count COMPLETED orders only
+-- the total_ columns cover every matching row, not just the current page, and are the same on every row
+-- if nothing matches the dates, it returns the p_months up to the latest order matching the other filters,
+-- and notice says so (notice is NULL when the chosen dates were used)
+-- example (order lines):  SELECT * FROM get_sale_order_summary('order_line', '2025-01-01', '2025-04-30');
+-- example (combination):  SELECT * FROM get_sale_order_summary('product', '2025-01-01', '2025-04-30',
+--                             p_gender => 'F', p_age_group => '25-34', p_sort_by => 'total_amount', p_limit => 20);
+CREATE OR REPLACE FUNCTION public.get_sale_order_summary(
+    p_group_by TEXT DEFAULT 'order_line',
+    p_start_date DATE DEFAULT NULL,
+    p_end_date DATE DEFAULT NULL,
+    p_product_type TEXT DEFAULT NULL,
+    p_gender TEXT DEFAULT NULL,
+    p_age_group TEXT DEFAULT NULL,
+    p_status TEXT DEFAULT NULL,
+    p_sort_by TEXT DEFAULT 'order_date',
+    p_limit INTEGER DEFAULT NULL,
+    p_offset INTEGER DEFAULT 0,
+    p_months INTEGER DEFAULT 6
+)
+RETURNS TABLE (
+    -- filled in for order lines only
+    order_id INTEGER,
+    order_date TEXT,
+    customer_name CHARACTER VARYING,
+    gender CHARACTER,
+    age_group TEXT,
+    product_name CHARACTER VARYING,
+    product_type CHARACTER VARYING,
+    quantity NUMERIC,
+    unit_price NUMERIC,
+    total_amount NUMERIC,
+    status CHARACTER VARYING,
+    -- filled in for groups only
+    group_name TEXT,
+    order_count BIGINT,
+    customer_count BIGINT,
+    units_sold NUMERIC,
+    revenue NUMERIC,
+    average_order_value NUMERIC,
+    latest_order TEXT,
+    -- the same on every row
+    notice TEXT,
+    period_start TEXT,
+    period_end TEXT,
+    total_rows BIGINT,
+    total_orders BIGINT,
+    total_customers BIGINT,
+    total_revenue NUMERIC,
+    total_average_order_value NUMERIC
+)
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    v_is_line BOOLEAN;
+BEGIN
+    -- 1. the app sends an empty choice as NULL, so go back to the defaults
+    p_group_by := COALESCE(p_group_by, 'order_line');
+    p_sort_by := COALESCE(p_sort_by, 'order_date');
+    p_offset := COALESCE(p_offset, 0);
+    p_months := COALESCE(p_months, 6);
+    v_is_line := p_group_by = 'order_line';
+
+    -- 2. every choice must be one we know. A NULL filter gives NULL here, not TRUE, so it passes
+    IF p_group_by NOT IN ('order_line', 'product', 'product_type', 'age_group', 'gender', 'member', 'month') THEN
+        RAISE EXCEPTION 'Invalid grouping';
+    END IF;
+
+    IF p_sort_by NOT IN ('order_date', 'total_amount', 'quantity', 'name')
+       AND NOT (v_is_line AND p_sort_by IN ('customer_name', 'status'))
+       AND NOT (NOT v_is_line AND p_sort_by IN ('order_count', 'average_order_value')) THEN
+        RAISE EXCEPTION 'Invalid sort option for this grouping';
+    END IF;
+
+    IF p_gender NOT IN ('M', 'F') THEN
+        RAISE EXCEPTION 'Invalid gender';
+    END IF;
+
+    IF p_age_group NOT IN ('Under 25', '25-34', '35-44', '45+') THEN
+        RAISE EXCEPTION 'Invalid age group';
+    END IF;
+
+    IF p_status NOT IN ('COMPLETED', 'PACKING', 'CANCELLED') THEN
+        RAISE EXCEPTION 'Invalid order status';
+    END IF;
+
+    IF p_product_type IS NOT NULL AND NOT EXISTS (
+        SELECT 1 FROM public.product p WHERE p.product_type = p_product_type
+    ) THEN
+        RAISE EXCEPTION 'Product type does not exist';
+    END IF;
+
+    IF p_start_date > p_end_date THEN
+        RAISE EXCEPTION 'Start date cannot be after the end date';
+    END IF;
+
+    IF p_months NOT BETWEEN 1 AND 120 THEN
+        RAISE EXCEPTION 'Number of months must be between 1 and 120';
+    END IF;
+
+    IF p_limit < 1 OR p_offset < 0 THEN
+        RAISE EXCEPTION 'Page size must be at least 1 and the offset cannot be negative';
+    END IF;
+
+    RETURN QUERY
+    WITH
+    -- 3. join the four tables, one row per order line. Orders with no items drop out here
+    lines AS (
+        SELECT oi.id AS item_id, o.id AS sale_order_id, o.order_datetime AS ordered_at, o.status AS order_status,
+               m.id AS buyer_id, m.username, m.gender AS buyer_gender,
+               p.id AS prod_id, p.name AS prod_name, p.product_type AS prod_type, p.unit_price AS price,
+               oi.quantity AS qty,
+               oi.quantity * p.unit_price AS amount,
+               -- the member's age on the day of the order, not today
+               CASE
+                   WHEN AGE(o.order_datetime, m.dob) < INTERVAL '25 years' THEN 'Under 25'
+                   WHEN AGE(o.order_datetime, m.dob) < INTERVAL '35 years' THEN '25-34'
+                   WHEN AGE(o.order_datetime, m.dob) < INTERVAL '45 years' THEN '35-44'
+                   ELSE '45+'
+               END AS buyer_age_group
+        FROM public.sale_order_item oi
+        JOIN public.sale_order o ON o.id = oi.sale_order_id
+        JOIN public.member m ON m.id = o.member_id
+        JOIN public.product p ON p.id = oi.product_id
+    ),
+    -- 4. apply every filter except the dates
+    matching AS (
+        SELECT l.*
+        FROM lines l
+        WHERE (p_product_type IS NULL OR l.prod_type = p_product_type)
+          AND (p_gender IS NULL OR l.buyer_gender = p_gender)
+          AND (p_age_group IS NULL OR l.buyer_age_group = p_age_group)
+          AND (p_status IS NULL OR l.order_status = p_status)
+    ),
+    -- 5. is there anything between the chosen dates? With no dates at all, this stays FALSE
+    chosen AS (
+        SELECT EXISTS (
+            SELECT 1 FROM matching mt
+            WHERE (p_start_date IS NOT NULL OR p_end_date IS NOT NULL)
+              AND (p_start_date IS NULL OR mt.ordered_at::DATE >= p_start_date)
+              AND (p_end_date IS NULL OR mt.ordered_at::DATE <= p_end_date)
+        ) AS found
+    ),
+    -- 6. the dates to use: the chosen ones, or the months up to the latest matching order
+    period AS (
+        SELECT c.found,
+               CASE WHEN c.found THEN COALESCE(p_start_date, MIN(mt.ordered_at)::DATE)
+                    ELSE (MAX(mt.ordered_at)::DATE - MAKE_INTERVAL(months => p_months))::DATE
+               END AS first_day,
+               CASE WHEN c.found THEN COALESCE(p_end_date, MAX(mt.ordered_at)::DATE)
+                    ELSE MAX(mt.ordered_at)::DATE
+               END AS last_day
+        FROM matching mt
+        CROSS JOIN chosen c
+        GROUP BY c.found
+    ),
+    in_period AS (
+        SELECT mt.*,
+               -- which group this line belongs to. An order line is its own group of one
+               CASE p_group_by
+                   WHEN 'order_line' THEN mt.item_id::TEXT
+                   WHEN 'product' THEN mt.prod_id::TEXT
+                   WHEN 'product_type' THEN mt.prod_type
+                   WHEN 'age_group' THEN mt.buyer_age_group
+                   WHEN 'gender' THEN mt.buyer_gender
+                   WHEN 'member' THEN mt.buyer_id::TEXT
+                   WHEN 'month' THEN TO_CHAR(mt.ordered_at, 'YYYY-MM')
+               END AS group_key,
+               CASE p_group_by
+                   WHEN 'order_line' THEN mt.prod_name
+                   WHEN 'product' THEN mt.prod_name
+                   WHEN 'product_type' THEN COALESCE(mt.prod_type, 'No type')
+                   WHEN 'age_group' THEN mt.buyer_age_group
+                   WHEN 'gender' THEN CASE mt.buyer_gender WHEN 'M' THEN 'Male' ELSE 'Female' END
+                   WHEN 'member' THEN mt.username
+                   WHEN 'month' THEN TO_CHAR(mt.ordered_at, 'Mon YYYY')
+               END::TEXT AS label
+        FROM matching mt
+        JOIN period pd ON mt.ordered_at::DATE BETWEEN pd.first_day AND pd.last_day
+    ),
+    -- 7. add up each group. COUNT(DISTINCT) because an order with 3 items has 3 lines but is 1 order
+    grouped AS (
+        SELECT ip.group_key,
+               ip.label,
+               MIN(ip.item_id) AS first_item_id,
+               MAX(ip.ordered_at) AS latest_at,
+               COUNT(DISTINCT ip.sale_order_id) AS orders,
+               COUNT(DISTINCT ip.buyer_id) AS customers,
+               COALESCE(SUM(ip.qty) FILTER (WHERE ip.order_status = 'COMPLETED'), 0) AS units,
+               COALESCE(SUM(ip.amount) FILTER (WHERE ip.order_status = 'COMPLETED'), 0) AS earned,
+               COUNT(DISTINCT ip.sale_order_id) FILTER (WHERE ip.order_status = 'COMPLETED') AS completed_orders
+        FROM in_period ip
+        GROUP BY ip.group_key, ip.label
+    ),
+    -- 8. the same sums over everything, for the stat cards
+    -- these can't be added up from the groups: one order can be in two product groups and would count twice
+    totals AS (
+        SELECT COUNT(DISTINCT ip.sale_order_id) AS orders,
+               COUNT(DISTINCT ip.buyer_id) AS customers,
+               COALESCE(SUM(ip.amount) FILTER (WHERE ip.order_status = 'COMPLETED'), 0) AS earned,
+               COUNT(DISTINCT ip.sale_order_id) FILTER (WHERE ip.order_status = 'COMPLETED') AS completed_orders
+        FROM in_period ip
+    )
+    -- 9. one page of results. The line details are only joined on for order lines, so they are NULL for groups
+    SELECT li.sale_order_id,
+           TO_CHAR(li.ordered_at, 'DD Mon YYYY'),
+           li.username,
+           li.buyer_gender,
+           li.buyer_age_group,
+           li.prod_name,
+           li.prod_type,
+           li.qty,
+           ROUND(li.price, 2),
+           ROUND(li.amount, 2),
+           li.order_status,
+           CASE WHEN NOT v_is_line THEN g.label END,
+           CASE WHEN NOT v_is_line THEN g.orders END,
+           CASE WHEN NOT v_is_line THEN g.customers END,
+           CASE WHEN NOT v_is_line THEN g.units END,
+           CASE WHEN NOT v_is_line THEN ROUND(g.earned, 2) END,
+           -- NULLIF turns 0 completed orders into NULL, so there is no division by zero
+           CASE WHEN NOT v_is_line THEN COALESCE(ROUND(g.earned / NULLIF(g.completed_orders, 0), 2), 0.00) END,
+           CASE WHEN NOT v_is_line THEN TO_CHAR(g.latest_at, 'DD Mon YYYY') END,
+           CASE
+               WHEN pd.found THEN NULL
+               WHEN p_start_date IS NULL AND p_end_date IS NULL THEN 'No dates were chosen.'
+               ELSE CONCAT('No matching orders',
+                           ' from ' || TO_CHAR(p_start_date, 'DD Mon YYYY'),
+                           ' up to ' || TO_CHAR(p_end_date, 'DD Mon YYYY'), '.')
+           END,
+           TO_CHAR(pd.first_day, 'DD Mon YYYY'),
+           TO_CHAR(pd.last_day, 'DD Mon YYYY'),
+           (SELECT COUNT(*) FROM grouped),
+           t.orders,
+           t.customers,
+           ROUND(t.earned, 2),
+           COALESCE(ROUND(t.earned / NULLIF(t.completed_orders, 0), 2), 0.00)
+    FROM grouped g
+    CROSS JOIN totals t
+    CROSS JOIN period pd
+    LEFT JOIN in_period li ON v_is_line AND li.item_id = g.first_item_id
+    -- each CASE is NULL for every row unless it is the chosen sort, so only one of them has any effect
+    ORDER BY
+        CASE WHEN p_sort_by = 'order_date' THEN g.latest_at END DESC,
+        CASE WHEN p_sort_by = 'total_amount' THEN COALESCE(li.amount, g.earned) END DESC,
+        CASE WHEN p_sort_by = 'quantity' THEN COALESCE(li.qty, g.units) END DESC,
+        CASE WHEN p_sort_by = 'order_count' THEN g.orders END DESC,
+        CASE WHEN p_sort_by = 'average_order_value' THEN g.earned / NULLIF(g.completed_orders, 0) END DESC NULLS LAST,
+        CASE WHEN p_sort_by = 'customer_name' THEN li.username END,
+        CASE WHEN p_sort_by = 'status' THEN li.order_status END,
+        -- months sort by their YYYY-MM key and "Under 25" comes before the other age groups
+        CASE WHEN p_sort_by = 'name' THEN
+            CASE WHEN p_group_by = 'month' THEN g.group_key
+                 WHEN g.label = 'Under 25' THEN '0'
+                 ELSE g.label
+            END
+        END,
+        -- ties: newest first, then a fixed order so rows never move between pages
+        g.latest_at DESC,
+        g.first_item_id
+    LIMIT p_limit OFFSET p_offset;
+END;
+$$;
