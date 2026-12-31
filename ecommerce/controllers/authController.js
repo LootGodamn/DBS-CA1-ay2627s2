@@ -42,6 +42,10 @@ const register = async (req, res) => {
     const member = await authModel.createMember(username, email, dob, hashedPassword, gender);
     res.status(201).json({ success: true, message: "Registration successful.", member });
   } catch (err) {
+    // 23505 = a UNIQUE constraint was broken, here the one on member.email
+    if (err.code === "23505" && err.constraint === "member_email_key") {
+      return res.status(409).json({ success: false, message: "Email already exists." });
+    }
     console.error(err);
     res.status(500).json({ success: false, message: "Server error." });
   }
