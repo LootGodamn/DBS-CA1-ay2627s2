@@ -2,7 +2,7 @@ const API_URL = "/api/admin/dashboard/salesOrderSummary";
 const PAGE_SIZE = 20;
 
 const money = (value) =>
-  "$" + Number(value).toLocaleString("en-SG", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  "S$" + Number(value).toLocaleString("en-SG", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
 // the columns to show. key is the field name in the API's rows
 const LINE_COLUMNS = [
